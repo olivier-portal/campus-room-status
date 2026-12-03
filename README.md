@@ -40,6 +40,7 @@ and add `--env-file .env` to the Uvicorn startup command:
 
 ```powershell
 .\.venv\Scripts\python.exe -m uvicorn main:app --reload --env-file .env
+```
 
 ## API errors
 
