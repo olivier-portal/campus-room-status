@@ -1,5 +1,9 @@
+from cache import lifespan
+from availability import events_for_period, room_availability
+
 from asyncio import events
 from datetime import date, datetime, timedelta, timezone
+from time import perf_counter
 from os import name
 from sqlite3.dbapi2 import Timestamp
 
@@ -10,7 +14,7 @@ from fastapi.responses import JSONResponse
 from typing import Literal
 
 
-app = FastAPI(title="Campus Room Status")
+app = FastAPI(title="Campus Room Status", lifespan=lifespan)
 
 
 @app.exception_handler(RequestValidationError)
@@ -33,99 +37,20 @@ async def handle_validation_error(
 
 
 @app.get("/api/v1/health")
-def health() -> dict[str, str]:
-    return {"status": "starting", "version": "0.1.0"}
+def health():
+    started_at = perf_counter()
 
-
-ROOMS = [
-    {
-        "code": "A101",
-        "name": "Salle A101",
-        "building": {"id": "BAT-A", "name": "Bâtiment A"},
-        "floor": "1",
-        "capacity": 24,
-        "type": "TP",
-        "status": "available",
-        "current_event": None,
-        "next_event": None,
-    },
-    {
-        "code": "A102",
-        "name": "Salle A102",
-        "building": {"id": "BAT-A", "name": "Bâtiment A"},
-        "floor": "1",
-        "capacity": 40,
-        "type": "TP",
-        "status": "available",
-        "current_event": None,
-        "next_event": None,
-    },
-    {
-        "code": "B100",
-        "name": "Salle B100",
-        "building": {"id": "BAT-B", "name": "Bâtiment B"},
-        "floor": "1",
-        "capacity": 36,
-        "type": "TD",
-        "status": "available",
-        "current_event": None,
-        "next_event": None,
-    },
-]
-
-EVENTS_BY_ROOM = {
-    "B100": [
-        {
-            "title": "TD de Python",
-            "start": "2026-12-02T14:51:00Z",
-            "end": "2026-12-02T15:30:00Z",
-            "organizer": "Équipe pédagogique",
-        },
-    ],
-}
-
-
-def room_availability(code: str, now: datetime):
-    current_event = None
-    next_event = None
-
-    events = sorted(EVENTS_BY_ROOM.get(code, []), key=lambda event: event["start"])
-
-    for event in events:
-        start = datetime.fromisoformat(event["start"])
-        end = datetime.fromisoformat(event["end"])
-
-        if start <= now < end and current_event is None:
-            current_event = event
-        elif now < start:
-            next_event = event
-            break
-    if current_event is not None:
-        status = "occupied"
-    elif next_event is not None and (
-        datetime.fromisoformat(next_event["start"]) - now < timedelta(minutes=30)
-    ):
-        status = "upcoming"
-    else:
-        status = "available"
-
-    return {
-        "status": status,
-        "current_event": current_event,
-        "next_event": next_event,
+    result = {
+        "status": "healthy",
+        "version": "0.1.0",
+        "google_admin_api_connected": False,
+        "google_calendar_api_connected": False,
+        "last_sync": app.state.last_sync.isoformat().replace("+00:00", "Z"),
+        "response_time_ms": 0,
     }
 
-
-def events_for_period(code: str, start: date, end: date):
-    events = []
-
-    for event in EVENTS_BY_ROOM.get(code, []):
-        event_date = datetime.fromisoformat(event["start"]).date()
-
-        if start <= event_date <= end:
-            events.append(event)
-
-    return events
+    result["response_time_ms"] = round((perf_counter() - started_at) * 1000)
+    return result
 
 
 @app.get("/api/v1/rooms")
@@ -139,7 +64,13 @@ def list_rooms(
     order: Literal["asc", "desc"] | None = None,
 ):
     now = datetime.now(timezone.utc)
-    rooms = [{**room, **room_availability(room["code"], now)} for room in ROOMS]
+    rooms = [
+        {
+            **room,
+            **room_availability(app.state.events_by_room.get(room["code"], []), now),
+        }
+        for room in app.state.inventory["rooms"]
+    ]
     filters = {}
 
     if capacity_min is not None:
@@ -196,8 +127,9 @@ def get_room(code: str):
     now = datetime.now(timezone.utc)
     timestamp = now.isoformat().replace("+00:00", "z")
     today = now.date()
-    for room in ROOMS:
+    for room in app.state.inventory["rooms"]:
         if room["code"] == code:
+            events = app.state.events_by_room.get(code, [])
             return {
                 "timestamp": timestamp,
                 "room": {
@@ -205,8 +137,8 @@ def get_room(code: str):
                     "name": room["name"],
                     "capacity": room["capacity"],
                     "type": room["type"],
-                    **room_availability(code, now),
-                    "schedule_today": events_for_period(code, today, today),
+                    **room_availability(events, now),
+                    "schedule_today": events_for_period(events, today, today),
                 },
             }
 
@@ -217,20 +149,7 @@ def get_room(code: str):
 def list_buildings():
     return {
         "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-        "buildings": [
-            {
-                "id": "BAT-A",
-                "name": "Bâtiment A",
-                "address": "10 rue de l'Innovation",
-                "floors": ["RDC", "1"],
-            },
-            {
-                "id": "BAT-B",
-                "name": "Bâtiment B",
-                "address": "12 rue de l'Innovation",
-                "floors": ["RDC", "1"],
-            },
-        ],
+        "buildings": app.state.inventory["buildings"],
     }
 
 
@@ -250,12 +169,13 @@ def get_room_schedule(code: str, start: date, end: date):
             },
         )
 
-    for room in ROOMS:
+    for room in app.state.inventory["rooms"]:
         if room["code"] == code:
+            events = app.state.events_by_room.get(code, [])
             return {
                 "room_code": code,
                 "period": {"start": start, "end": end},
-                "events": events_for_period(code, start, end),
+                "events": events_for_period(events, start, end),
             }
 
     return room_not_found(code)
