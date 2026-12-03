@@ -1,5 +1,13 @@
 from cache import lifespan
 from availability import events_for_period, room_availability
+from schemas import (
+    BuildingsResponse,
+    HealthResponse,
+    RoomsResponse,
+    RoomDetailResponse,
+    RoomScheduleResponse,
+    ErrorResponse,
+)
 
 from asyncio import events
 from datetime import date, datetime, timedelta, timezone
@@ -36,7 +44,7 @@ async def handle_validation_error(
     )
 
 
-@app.get("/api/v1/health")
+@app.get("/api/v1/health", response_model=HealthResponse)
 def health():
     started_at = perf_counter()
 
@@ -53,7 +61,13 @@ def health():
     return result
 
 
-@app.get("/api/v1/rooms")
+@app.get(
+    "/api/v1/rooms",
+    response_model=RoomsResponse,
+    responses={
+        400: {"model": ErrorResponse, "description": "Paramètres invalides"},
+    },
+)
 def list_rooms(
     capacity_min: int | None = None,
     capacity_max: int | None = None,
@@ -122,7 +136,13 @@ def room_not_found(code: str) -> JSONResponse:
     )
 
 
-@app.get("/api/v1/rooms/{code}")
+@app.get(
+    "/api/v1/rooms/{code}",
+    response_model=RoomDetailResponse,
+    responses={
+        404: {"model": ErrorResponse, "description": "Salle introuvable"},
+    },
+)
 def get_room(code: str):
     now = datetime.now(timezone.utc)
     timestamp = now.isoformat().replace("+00:00", "z")
@@ -145,7 +165,7 @@ def get_room(code: str):
     return room_not_found(code)
 
 
-@app.get("/api/v1/buildings")
+@app.get("/api/v1/buildings", response_model=BuildingsResponse)
 def list_buildings():
     return {
         "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
@@ -153,7 +173,14 @@ def list_buildings():
     }
 
 
-@app.get("/api/v1/rooms/{code}/schedule")
+@app.get(
+    "/api/v1/rooms/{code}/schedule",
+    response_model=RoomScheduleResponse,
+    responses={
+        400: {"model": ErrorResponse, "description": "Paramètres invalides"},
+        404: {"model": ErrorResponse, "description": "Salle introuvable"},
+    },
+)
 def get_room_schedule(code: str, start: date, end: date):
     if start > end:
         return JSONResponse(
@@ -179,3 +206,20 @@ def get_room_schedule(code: str, start: date, end: date):
             }
 
     return room_not_found(code)
+
+
+generate_openapi = app.openapi
+
+
+def custom_openapi():
+    schema = generate_openapi()
+
+    for path in schema["paths"].values():
+        for operation in path.values():
+            if isinstance(operation, dict):
+                operation.get("responses", {}).pop("422", None)
+
+    return schema
+
+
+app.openapi = custom_openapi
