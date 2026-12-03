@@ -2,6 +2,8 @@ from fastapi import FastAPI
 
 from mock_data import EVENTS_BY_ROOM, ROOMS, BUILDINGS
 
+from os import getenv
+
 import asyncio
 import logging
 from contextlib import asynccontextmanager
@@ -37,13 +39,23 @@ async def refresh_cache(app: FastAPI, key: str, loader, ttl_seconds: int):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    inventory_ttl = int(getenv("INVENTORY_CACHE_TTL_SECONDS", "3600"))
+    events_ttl = int(getenv("EVENTS_CACHE_TTL_SECONDS", "60"))
+
+    if inventory_ttl <= 0 or events_ttl <= 0:
+        raise ValueError("Cache TTLs must be positive.")
+
     app.state.inventory = load_inventory()
     app.state.events_by_room = load_events()
     app.state.last_sync = datetime.now(timezone.utc)
 
     tasks = [
-        asyncio.create_task(refresh_cache(app, "inventory", load_inventory, 3600)),
-        asyncio.create_task(refresh_cache(app, "events_by_room", load_events, 60)),
+        asyncio.create_task(
+            refresh_cache(app, "inventory", load_inventory, inventory_ttl)
+        ),
+        asyncio.create_task(
+            refresh_cache(app, "events_by_room", load_events, events_ttl)
+        ),
     ]
 
     try:

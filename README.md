@@ -29,3 +29,14 @@ serving the last successfully loaded data.
 ```powershell
 .\.venv\Scripts\python.exe -m unittest -v test_cache
 ```
+
+### Local configuration
+
+The standard startup command uses the default cache refresh intervals: one
+hour for buildings and rooms, and one minute for events.
+
+To override these defaults, copy `.env.exemple` to `.env`, edit the values,
+and add `--env-file .env` to the Uvicorn startup command:
+
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn main:app --reload --env-file .env
